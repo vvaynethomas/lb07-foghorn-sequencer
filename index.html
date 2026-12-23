@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Foghorn Sequencer</title>
+<style>
+html,body{margin:0;background:#070d16;color:#bcd;font:14px system-ui,sans-serif;min-height:100%}
+body{display:flex;flex-direction:column;align-items:center;padding:12px;gap:10px}
+h1{font-size:18px;margin:0;letter-spacing:.1em;color:#ffe9a8;font-weight:500}
+p{margin:0;color:#789;text-align:center;max-width:520px}
+canvas{width:min(92vw,560px);height:auto;aspect-ratio:1;touch-action:manipulation;cursor:pointer}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center}
+button,select{background:#13233a;color:#dce;border:1px solid #2c4468;border-radius:6px;padding:6px 12px;font:inherit}
+button:hover{background:#1c3556}
+label{display:flex;gap:6px;align-items:center}
+footer{color:#567;font-size:12px;margin-top:auto}
+#msg{min-height:1.2em;color:#9c9}
+</style></head><body>
+<h1>FOGHORN SEQUENCER</h1>
+<p>A lighthouse whose beam finds lost things instead of ships. Click the rings to leave lost objects in the fog; the beam sounds each one it finds.</p>
+<canvas id="c" width="560" height="560"></canvas>
+<div class="row">
+<button id="go">Start</button>
+<label>Tempo <input id="bpm" type="range" min="50" max="200" value="100"></label>
+<label>Scale <select id="scale"><option value="0">Minor pentatonic</option><option value="1">Dorian</option><option value="2">Whole tone</option><option value="3">Hirajoshi</option></select></label>
+</div>
+<div class="row"><button id="rnd">Randomize</button><button id="clr">Clear</button><button id="share">Copy link</button></div>
+<div id="msg"></div>
+<footer>Seed LB-001 · transformation: synaesthesia</footer>
+<script>
+const N=16,R=4,names=["Foghorn","Bell","Buoy","Chime"],cols=["#ff8a5c","#ffe08a","#6fd6c8","#b79bff"];
+const scales=[[0,3,5,7,10],[0,2,3,5,7,9,10],[0,2,4,6,8,10],[0,2,3,7,8]];
+let grid=Array.from({length:R},()=>Array(N).fill(0));
+let ac=null,playing=false,step=-1,nextT=0,angle=0,pulses=[],hover=null;
+const cv=document.getElementById('c'),g=cv.getContext('2d'),W=560,C=W/2;
+const bpm=document.getElementById('bpm'),sc=document.getElementById('scale'),msg=document.getElementById('msg');
+const r0=70,rw=46;
+const ringR=i=>r0+(R-1-i)*rw+rw/2;// ring 0 outermost
+function save(){location.hash=grid.map(r=>r.join('')).join('.')+'~'+bpm.value+'~'+sc.value}
+function load(){const h=location.hash.slice(1);if(!h)return;const[p,b,s]=h.split('~');const rows=p.split('.');
+ if(rows.length!==R||rows.some(r=>!/^[01]{16}$/.test(r)))return;grid=rows.map(r=>[...r].map(Number));
+ if(b>=50&&b<=200)bpm.value=b;if(s>=0&&s<4)sc.value=s}
+function note(r,s){const sl=scales[sc.value];const d=(s*2+r*3)%sl.length;const oct=[-2,0,1,2][r];return 220*Math.pow(2,(sl[d]+12*oct)/12)}
+function env(t,f,type,dur,vol,dest){const o=ac.createOscillator(),gn=ac.createGain();o.type=type;o.frequency.value=f;
+ gn.gain.setValueAtTime(0,t);gn.gain.linearRampToValueAtTime(vol,t+0.01);gn.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+ o.connect(gn).connect(dest);o.start(t);o.stop(t+dur+0.05)}
+function voice(r,s,t){const f=note(r,s),d=ac.destination;
+ if(r===0){const lp=ac.createBiquadFilter();lp.type='lowpass';lp.frequency.value=500;lp.connect(d);env(t,f/2,'sawtooth',0.9,0.25,lp);env(t,f/2*1.005,'square',0.9,0.1,lp)}
+ else if(r===1){env(t,f,'sine',1.4,0.25,d);env(t,f*2.76,'sine',0.5,0.1,d);env(t,f*5.4,'sine',0.2,0.05,d)}
+ else if(r===2){env(t,f,'triangle',0.25,0.3,d);env(t,f*1.5,'square',0.06,0.08,d)}
+ else{env(t,f,'sine',0.8,0.18,d);env(t,f*2,'sine',0.5,0.08,d)}}
+function tick(){if(!playing)return;
+ const spb=60/bpm.value/2;// 8th notes: 16 steps per rev
+ while(nextT<ac.currentTime+0.1){step=(step+1)%N;
+  for(let r=0;r<R;r++)if(grid[r][step]){voice(r,step,nextT);const dly=Math.max(0,(nextT-ac.currentTime)*1000);
+   const rr=r,ss=step;setTimeout(()=>pulses.push({r:rr,s:ss,t:performance.now()}),dly)}
+  stepT=nextT;nextT+=spb}
+}
+let stepT=0;
+function draw(){requestAnimationFrame(draw);tick();
+ g.clearRect(0,0,W,W);
+ // beam angle
+ if(playing){const spb=60/bpm.value/2;const f=Math.max(0,Math.min(1,(ac.currentTime-stepT)/spb));angle=((step+f)/N)*Math.PI*2-Math.PI/2}
+ // rings
+ for(let r=0;r<R;r++){const rad=ringR(r);g.strokeStyle='#17283f';g.lineWidth=1;g.beginPath();g.arc(C,C,rad,0,7);g.stroke();
+  for(let s=0;s<N;s++){const a=s/N*Math.PI*2-Math.PI/2+Math.PI/N,x=C+Math.cos(a)*rad,y=C+Math.sin(a)*rad;
+   const on=grid[r][s],isH=hover&&hover.r===r&&hover.s===s;
+   g.beginPath();g.arc(x,y,on?11:6,0,7);g.fillStyle=on?cols[r]:(isH?'#2a4468':'#14233a');g.globalAlpha=on?0.85:1;g.fill();g.globalAlpha=1}}
+ // beam
+ if(playing){const gr=g.createRadialGradient(C,C,10,C,C,W/2);gr.addColorStop(0,'rgba(255,240,180,.55)');gr.addColorStop(1,'rgba(255,240,180,0)');
+  g.fillStyle=gr;g.beginPath();g.moveTo(C,C);g.arc(C,C,W/2-6,angle-0.45,angle+0.02);g.closePath();g.fill();
+  g.strokeStyle='#fff3c4';g.lineWidth=2;g.beginPath();g.moveTo(C,C);g.lineTo(C+Math.cos(angle)*(W/2-6),C+Math.sin(angle)*(W/2-6));g.stroke()}
+ // pulses
+ const now=performance.now();pulses=pulses.filter(p=>now-p.t<700);
+ for(const p of pulses){const k=(now-p.t)/700,a=p.s/N*Math.PI*2-Math.PI/2+Math.PI/N,rad=ringR(p.r);
+  g.strokeStyle=cols[p.r];g.globalAlpha=1-k;g.lineWidth=3;g.beginPath();g.arc(C+Math.cos(a)*rad,C+Math.sin(a)*rad,12+k*40,0,7);g.stroke();g.globalAlpha=1}
+ // lamp
+ g.beginPath();g.arc(C,C,r0-14,0,7);g.fillStyle='#0d1829';g.fill();g.strokeStyle='#ffe9a8';g.lineWidth=2;g.stroke();
+ g.beginPath();g.arc(C,C,10+(pulses.length?4:0),0,7);g.fillStyle='#ffe9a8';g.fill();
+ g.fillStyle='#678';g.font='11px system-ui';g.textAlign='center';
+ for(let r=0;r<R;r++){g.fillStyle=cols[r];g.fillText(names[r],C,C-ringR(r)+3-0)}
+}
+function cell(e){const b=cv.getBoundingClientRect(),x=(e.clientX-b.left)*W/b.width-C,y=(e.clientY-b.top)*W/b.height-C;
+ const d=Math.hypot(x,y);let r=-1;for(let i=0;i<R;i++)if(Math.abs(d-ringR(i))<rw/2)r=i;if(r<0)return null;
+ let a=Math.atan2(y,x)+Math.PI/2;a=(a%(2*Math.PI)+2*Math.PI)%(2*Math.PI);return{r,s:Math.floor(a/(2*Math.PI)*N)%N}}
+cv.addEventListener('mousemove',e=>hover=cell(e));cv.addEventListener('mouseleave',()=>hover=null);
+cv.addEventListener('click',e=>{const c=cell(e);if(!c)return;grid[c.r][c.s]^=1;
+ if(ac&&grid[c.r][c.s])voice(c.r,c.s,ac.currentTime+0.01);save()});
+document.getElementById('go').onclick=function(){
+ if(!ac)ac=new (window.AudioContext||window.webkitAudioContext)();
+ if(!playing){ac.resume();playing=true;step=-1;nextT=ac.currentTime+0.05;stepT=nextT;this.textContent='Stop'}
+ else{playing=false;this.textContent='Start'}};
+bpm.oninput=save;sc.onchange=save;
+document.getElementById('rnd').onclick=()=>{grid=grid.map((r,i)=>r.map(()=>Math.random()<[.15,.2,.25,.12][i]?1:0));save()};
+document.getElementById('clr').onclick=()=>{grid=grid.map(r=>r.map(()=>0));save()};
+document.getElementById('share').onclick=()=>{save();(navigator.clipboard?navigator.clipboard.writeText(location.href):Promise.reject()).then(()=>msg.textContent='Link copied.',()=>msg.textContent='Copy the address bar to share.')};
+load();if(!location.hash){grid[0][0]=grid[0][8]=1;grid[1][4]=grid[1][12]=1;grid[2][2]=grid[2][6]=grid[2][10]=1;grid[3][15]=1}
+draw();
+</script></body></html>
