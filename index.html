@@ -1,97 +1,171 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="version" content="2">
 <title>Foghorn Sequencer</title>
 <style>
 html,body{margin:0;background:#070d16;color:#bcd;font:14px system-ui,sans-serif;min-height:100%}
 body{display:flex;flex-direction:column;align-items:center;padding:12px;gap:10px}
 h1{font-size:18px;margin:0;letter-spacing:.1em;color:#ffe9a8;font-weight:500}
-p{margin:0;color:#789;text-align:center;max-width:520px}
-canvas{width:min(92vw,560px);height:auto;aspect-ratio:1;touch-action:manipulation;cursor:pointer}
+p{margin:0;color:#8aa;text-align:center;max-width:560px;line-height:1.4}
+canvas{width:min(92vw,560px);height:auto;aspect-ratio:1;touch-action:manipulation;cursor:pointer;border-radius:50%;outline-offset:4px}
+canvas:focus-visible{outline:2px solid #ffe9a8}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center}
-button,select{background:#13233a;color:#dce;border:1px solid #2c4468;border-radius:6px;padding:6px 12px;font:inherit}
+button,select{background:#13233a;color:#dce;border:1px solid #2c4468;border-radius:6px;padding:8px 12px;font:inherit;min-height:20px}
 button:hover{background:#1c3556}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #ffe9a8}
+button[aria-pressed=true]{background:#5a2330;border-color:#c55}
 label{display:flex;gap:6px;align-items:center}
-footer{color:#567;font-size:12px;margin-top:auto}
+output{min-width:2.5em;color:#ffe9a8}
+footer{color:#567;font-size:12px;margin-top:auto;text-align:center}
 #msg{min-height:1.2em;color:#9c9}
+details{max-width:560px;color:#8aa;font-size:13px}
 </style></head><body>
 <h1>FOGHORN SEQUENCER</h1>
-<p>A lighthouse whose beam finds lost things instead of ships. Click the rings to leave lost objects in the fog; the beam sounds each one it finds.</p>
-<canvas id="c" width="560" height="560"></canvas>
+<p>A lighthouse whose beam finds lost things instead of ships. Tap the rings to leave lost objects in the fog; the beam sounds each one it finds.</p>
+<canvas id="c" width="560" height="560" tabindex="0" role="application" aria-label="Circular sequencer, 4 rings of 16 steps. Arrow keys move, Space toggles, P cycles probability, R cycles ratchet." aria-describedby="help"></canvas>
 <div class="row">
-<button id="go">Start</button>
-<label>Tempo <input id="bpm" type="range" min="50" max="200" value="100"></label>
+<button id="go" aria-pressed="false">Start</button>
+<label>Tempo <input id="bpm" type="range" min="50" max="200" value="100"><output id="bpmo">100</output></label>
+<label>Swing <input id="swing" type="range" min="0" max="60" value="0"><output id="swo">0%</output></label>
 <label>Scale <select id="scale"><option value="0">Minor pentatonic</option><option value="1">Dorian</option><option value="2">Whole tone</option><option value="3">Hirajoshi</option></select></label>
 </div>
-<div class="row"><button id="rnd">Randomize</button><button id="clr">Clear</button><button id="share">Copy link</button></div>
-<div id="msg"></div>
+<div class="row"><button id="lost" aria-pressed="false">Lost things: off</button><button id="rnd">Randomize</button><button id="clr">Clear</button><button id="share">Copy link</button><button id="rec" aria-pressed="false">Record WAV</button></div>
+<div id="msg" role="status" aria-live="polite"></div>
+<details open id="help"><summary>Controls</summary>
+Click or tap a ring cell to toggle it. Right-click (or press P) cycles probability 100/75/50/25%. Long-press, Shift-click (or press R) cycles ratchet x1/x2/x3. Dot size shows probability; small ticks show ratchet. Keyboard: Tab to the ring, arrows move, Space/Enter toggles, Space on the Start button or S key starts. "Lost things" lets drifting objects cross the beam and sound on their own. Record WAV captures the mix in your browser and downloads it.</details>
 <footer>Seed LB-001 · transformation: synaesthesia</footer>
 <script>
 const N=16,R=4,names=["Foghorn","Bell","Buoy","Chime"],cols=["#ff8a5c","#ffe08a","#6fd6c8","#b79bff"];
 const scales=[[0,3,5,7,10],[0,2,3,5,7,9,10],[0,2,4,6,8,10],[0,2,3,7,8]];
+const PROB=[1,.75,.5,.25],RAT=[1,2,3],TAU=Math.PI*2;
+// cell: 0 off; else 1+pi*3+ri (hash char base36, '1' = plain on)
 let grid=Array.from({length:R},()=>Array(N).fill(0));
-let ac=null,playing=false,step=-1,nextT=0,angle=0,pulses=[],hover=null;
+let ac=null,bus=null,playing=false,step=-1,nextT=0,pulses=[],hover=null,sched=[],kb={r:0,s:0},angle=-Math.PI/2,prevAng=null,lostOn=false,objs=[],nextSpawn=0,lastType='mouse';
 const cv=document.getElementById('c'),g=cv.getContext('2d'),W=560,C=W/2;
-const bpm=document.getElementById('bpm'),sc=document.getElementById('scale'),msg=document.getElementById('msg');
+const $=id=>document.getElementById(id);
+const bpm=$('bpm'),sc=$('scale'),msg=$('msg'),swing=$('swing');
 const r0=70,rw=46;
-const ringR=i=>r0+(R-1-i)*rw+rw/2;// ring 0 outermost
-function save(){location.hash=grid.map(r=>r.join('')).join('.')+'~'+bpm.value+'~'+sc.value}
-function load(){const h=location.hash.slice(1);if(!h)return;const[p,b,s]=h.split('~');const rows=p.split('.');
- if(rows.length!==R||rows.some(r=>!/^[01]{16}$/.test(r)))return;grid=rows.map(r=>[...r].map(Number));
- if(b>=50&&b<=200)bpm.value=b;if(s>=0&&s<4)sc.value=s}
-function note(r,s){const sl=scales[sc.value];const d=(s*2+r*3)%sl.length;const oct=[-2,0,1,2][r];return 220*Math.pow(2,(sl[d]+12*oct)/12)}
-function env(t,f,type,dur,vol,dest){const o=ac.createOscillator(),gn=ac.createGain();o.type=type;o.frequency.value=f;
- gn.gain.setValueAtTime(0,t);gn.gain.linearRampToValueAtTime(vol,t+0.01);gn.gain.exponentialRampToValueAtTime(0.0001,t+dur);
- o.connect(gn).connect(dest);o.start(t);o.stop(t+dur+0.05)}
-function voice(r,s,t){const f=note(r,s),d=ac.destination;
- if(r===0){const lp=ac.createBiquadFilter();lp.type='lowpass';lp.frequency.value=500;lp.connect(d);env(t,f/2,'sawtooth',0.9,0.25,lp);env(t,f/2*1.005,'square',0.9,0.1,lp)}
- else if(r===1){env(t,f,'sine',1.4,0.25,d);env(t,f*2.76,'sine',0.5,0.1,d);env(t,f*5.4,'sine',0.2,0.05,d)}
- else if(r===2){env(t,f,'triangle',0.25,0.3,d);env(t,f*1.5,'square',0.06,0.08,d)}
- else{env(t,f,'sine',0.8,0.18,d);env(t,f*2,'sine',0.5,0.08,d)}}
+const ringR=i=>r0+(R-1-i)*rw+rw/2;
+const pi_=v=>Math.floor((v-1)/3),ri_=v=>(v-1)%3;
+const mk=(p,r)=>1+p*3+r;
+function enc(){return grid.map(r=>r.map(v=>v.toString(36)).join('')).join('.')+'~'+bpm.value+'~'+sc.value+'~'+swing.value+'~'+(lostOn?1:0)}
+function save(){bpmo.textContent=bpm.value;swo.textContent=swing.value+'%';history.replaceState(null,'','#'+enc())}
+const bpmo=$('bpmo'),swo=$('swo');
+function setLost(on){lostOn=on;$('lost').setAttribute('aria-pressed',on);$('lost').textContent='Lost things: '+(on?'on':'off');if(!on)objs=[]}
+function load(){const h=location.hash.slice(1);if(!h)return false;const[p,b,s,sw,l]=h.split('~');const rows=p.split('.');
+ if(rows.length!==R||rows.some(r=>!/^[0-9a-c]{16}$/.test(r)))return false;grid=rows.map(r=>[...r].map(c=>parseInt(c,36)));
+ if(b>=50&&b<=200)bpm.value=b;if(s>=0&&s<4)sc.value=s;if(sw>=0&&sw<=60)swing.value=sw;setLost(l==='1');bpmo.textContent=bpm.value;swo.textContent=swing.value+'%';return true}
+function note(r,s){const sl=scales[sc.value];const d=(s*2+r*3)%sl.length;const oct=[-1,0,1,2][r];return 220*Math.pow(2,(sl[d]+12*oct)/12)}
+// ---- audio
+function init(){if(ac)return;ac=new (window.AudioContext||window.webkitAudioContext)();
+ bus=ac.createGain();bus.gain.value=.8;const comp=ac.createDynamicsCompressor();
+ const dl=ac.createDelay(1),fb=ac.createGain(),lp=ac.createBiquadFilter(),wet=ac.createGain();dl.delayTime.value=.34;fb.gain.value=.38;lp.type='lowpass';lp.frequency.value=1600;wet.gain.value=.28;
+ bus.connect(comp);bus.connect(dl);dl.connect(lp);lp.connect(fb);fb.connect(dl);lp.connect(wet);wet.connect(comp);
+ out=ac.createGain();comp.connect(out);out.connect(ac.destination);
+ const nb=ac.createBuffer(1,ac.sampleRate,ac.sampleRate),d=nb.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;noiseBuf=nb}
+let out,noiseBuf,recNode=null,recBufs=[],recLen=0;
+function osc(t,f,type,dur,vol,dest,o={}){const x=ac.createOscillator(),gn=ac.createGain();x.type=type;x.frequency.value=f;if(o.det)x.detune.value=o.det;
+ const a=o.att||.008;gn.gain.setValueAtTime(0,t);gn.gain.linearRampToValueAtTime(vol,t+a);gn.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+ x.connect(gn).connect(dest);x.start(t);x.stop(t+dur+.05)}
+function noise(t,dur,vol,dest){const s=ac.createBufferSource();s.buffer=noiseBuf;const gn=ac.createGain();gn.gain.setValueAtTime(vol,t);gn.gain.exponentialRampToValueAtTime(0.0001,t+dur);s.connect(gn).connect(dest);s.start(t,Math.random()*.5);s.stop(t+dur+.02)}
+function voice(r,s,t,vol=1){const f=note(r,s);
+ if(r===0){const lp=ac.createBiquadFilter();lp.type='lowpass';lp.Q.value=3;lp.frequency.setValueAtTime(180,t);lp.frequency.linearRampToValueAtTime(900,t+.25);lp.frequency.exponentialRampToValueAtTime(260,t+1.3);lp.connect(bus);
+  osc(t,f,'sawtooth',1.4,.2*vol,lp,{det:-9,att:.12});osc(t,f,'sawtooth',1.4,.2*vol,lp,{det:9,att:.12});osc(t,f/2,'square',1.4,.12*vol,lp,{att:.15})}
+ else if(r===1){[[1,.3,1.8],[2.0,.1,1.2],[2.76,.12,.9],[5.4,.06,.5],[8.93,.04,.3]].forEach(([k,v,d])=>osc(t,f*k,'sine',d,v*vol,bus))}
+ else if(r===2){const bp=ac.createBiquadFilter();bp.type='bandpass';bp.frequency.value=1800;bp.Q.value=2;bp.connect(bus);noise(t,.07,.5*vol,bp);
+  osc(t,f*.5,'triangle',.22,.3*vol,bus);osc(t,f*1.47,'square',.09,.07*vol,bus);osc(t,f*2.09,'square',.06,.05*vol,bus)}
+ else{[[1,.14,1.1],[2.41,.07,.8],[3.87,.05,.6],[6.1,.03,.4]].forEach(([k,v,d],i)=>osc(t+i*.012,f*k,'sine',d,v*vol,bus))}}
+function play(r,s,t,v){const pr=PROB[pi_(v)],n=RAT[ri_(v)];if(Math.random()>pr)return false;
+ const spb=60/bpm.value/2;for(let k=0;k<n;k++)voice(r,s,t+k*spb/n,k?1-.18*k:1);return true}
+function pulse(r,s,t,miss){const dly=Math.max(0,(t-ac.currentTime)*1000);setTimeout(()=>pulses.push({r,s,t:performance.now(),miss}),dly)}
 function tick(){if(!playing)return;
- const spb=60/bpm.value/2;// 8th notes: 16 steps per rev
- while(nextT<ac.currentTime+0.1){step=(step+1)%N;
-  for(let r=0;r<R;r++)if(grid[r][step]){voice(r,step,nextT);const dly=Math.max(0,(nextT-ac.currentTime)*1000);
-   const rr=r,ss=step;setTimeout(()=>pulses.push({r:rr,s:ss,t:performance.now()}),dly)}
-  stepT=nextT;nextT+=spb}
-}
-let stepT=0;
-function draw(){requestAnimationFrame(draw);tick();
- g.clearRect(0,0,W,W);
- // beam angle
- if(playing){const spb=60/bpm.value/2;const f=Math.max(0,Math.min(1,(ac.currentTime-stepT)/spb));angle=((step+f)/N)*Math.PI*2-Math.PI/2}
- // rings
+ const spb=60/bpm.value/2,sw=swing.value/100*.33*spb;
+ while(nextT<ac.currentTime+.1){step=(step+1)%N;const t=nextT+(step%2?sw:0);sched.push({t,step});if(sched.length>8)sched.shift();
+  for(let r=0;r<R;r++){const v=grid[r][step];if(v)pulse(r,step,t,!play(r,step,t,v))}
+  nextT+=spb}}
+// ---- drawing
+const cellAng=s=>s/N*TAU-Math.PI/2+Math.PI/N;
+function beamAngle(){if(!playing||!sched.length)return null;const now=ac.currentTime,spb=60/bpm.value/2;let i=sched.length-1;while(i>0&&sched[i].t>now)i--;
+ const a=sched[i],nx=sched[i+1],dur=nx?nx.t-a.t:spb;const f=Math.max(0,Math.min(1,(now-a.t)/dur));return(a.step+.5+f)/N*TAU-Math.PI/2}
+let lastF=performance.now();
+function frame(){requestAnimationFrame(frame);const nowp=performance.now(),dt=Math.min(.1,(nowp-lastF)/1000);lastF=nowp;tick();
+ const ba=beamAngle();
+ if(ba!==null){angle=ba;if(prevAng!==null&&lostOn)cross(prevAng,ba);prevAng=ba}else prevAng=null;
+ if(lostOn)driftObjs(dt);
+ draw(ba!==null)}
+function driftObjs(dt){const now=performance.now();
+ if(playing&&now>nextSpawn&&objs.length<7){objs.push({a:Math.random()*TAU,va:(Math.random()<.5?-1:1)*(.15+Math.random()*.4),r:Math.floor(Math.random()*R),life:3,fade:1,ph:Math.random()*6});nextSpawn=now+1200+Math.random()*1800}
+ for(const o of objs){o.a=(o.a+o.va*dt+TAU)%TAU;o.ph+=dt;if(o.life<=0)o.fade-=dt*1.5}
+ objs=objs.filter(o=>o.fade>0)}
+function cross(p,b){const da=((b-p)%TAU+TAU)%TAU;if(da>1||!ac)return;
+ for(const o of objs){if(o.life<=0)continue;const oa=((o.a+Math.PI/2)%TAU+TAU)%TAU;const d=(((o.a-p)%TAU)+TAU)%TAU;
+  if(d<=da){const s=Math.floor(oa/TAU*N)%N;const t=ac.currentTime+.02;voice(o.r,s,t,.9);pulses.push({r:o.r,s,t:performance.now(),miss:false,lost:true});o.life--}}}
+function draw(on){g.clearRect(0,0,W,W);
  for(let r=0;r<R;r++){const rad=ringR(r);g.strokeStyle='#17283f';g.lineWidth=1;g.beginPath();g.arc(C,C,rad,0,7);g.stroke();
-  for(let s=0;s<N;s++){const a=s/N*Math.PI*2-Math.PI/2+Math.PI/N,x=C+Math.cos(a)*rad,y=C+Math.sin(a)*rad;
-   const on=grid[r][s],isH=hover&&hover.r===r&&hover.s===s;
-   g.beginPath();g.arc(x,y,on?11:6,0,7);g.fillStyle=on?cols[r]:(isH?'#2a4468':'#14233a');g.globalAlpha=on?0.85:1;g.fill();g.globalAlpha=1}}
- // beam
- if(playing){const gr=g.createRadialGradient(C,C,10,C,C,W/2);gr.addColorStop(0,'rgba(255,240,180,.55)');gr.addColorStop(1,'rgba(255,240,180,0)');
-  g.fillStyle=gr;g.beginPath();g.moveTo(C,C);g.arc(C,C,W/2-6,angle-0.45,angle+0.02);g.closePath();g.fill();
-  g.strokeStyle='#fff3c4';g.lineWidth=2;g.beginPath();g.moveTo(C,C);g.lineTo(C+Math.cos(angle)*(W/2-6),C+Math.sin(angle)*(W/2-6));g.stroke()}
- // pulses
- const now=performance.now();pulses=pulses.filter(p=>now-p.t<700);
- for(const p of pulses){const k=(now-p.t)/700,a=p.s/N*Math.PI*2-Math.PI/2+Math.PI/N,rad=ringR(p.r);
-  g.strokeStyle=cols[p.r];g.globalAlpha=1-k;g.lineWidth=3;g.beginPath();g.arc(C+Math.cos(a)*rad,C+Math.sin(a)*rad,12+k*40,0,7);g.stroke();g.globalAlpha=1}
- // lamp
+  for(let s=0;s<N;s++){const a=cellAng(s),x=C+Math.cos(a)*rad,y=C+Math.sin(a)*rad,v=grid[r][s],isH=hover&&hover.r===r&&hover.s===s;
+   g.beginPath();g.arc(x,y,v?6+5*PROB[pi_(v)]:6,0,7);g.fillStyle=v?cols[r]:(isH?'#2a4468':'#14233a');g.globalAlpha=v?.5+.45*PROB[pi_(v)]:1;g.fill();g.globalAlpha=1;
+   if(v&&ri_(v)){g.fillStyle='#071';g.fillStyle='#08101c';for(let k=0;k<=ri_(v);k++){g.beginPath();g.arc(x-(ri_(v))*2.5+k*5,y,1.6,0,7);g.fill()}}
+   if(playing&&s===(step+N)%N&&v){g.strokeStyle='#fff';g.lineWidth=1.5;g.beginPath();g.arc(x,y,14,0,7);g.stroke()}
+   if(document.activeElement===cv&&kb.r===r&&kb.s===s){g.strokeStyle='#ffe9a8';g.lineWidth=2;g.setLineDash([3,3]);g.beginPath();g.arc(x,y,16,0,7);g.stroke();g.setLineDash([])}}}
+ if(on){// beam with fading trail
+  for(let k=0;k<6;k++){const a0=angle-.18*(k+1),a1=angle-.18*k;g.fillStyle='rgba(255,240,180,'+(.26*(1-k/6))+')';g.beginPath();g.moveTo(C,C);g.arc(C,C,W/2-6,a0,a1);g.closePath();g.fill()}
+  const gr=g.createLinearGradient(C,C,C+Math.cos(angle)*W/2,C+Math.sin(angle)*W/2);gr.addColorStop(0,'#fff3c4');gr.addColorStop(1,'rgba(255,243,196,.2)');
+  g.strokeStyle=gr;g.lineWidth=2.5;g.beginPath();g.moveTo(C,C);g.lineTo(C+Math.cos(angle)*(W/2-6),C+Math.sin(angle)*(W/2-6));g.stroke()}
+ // lost objects
+ for(const o of objs){const rad=ringR(o.r)+Math.sin(o.ph*1.3)*8,x=C+Math.cos(o.a)*rad,y=C+Math.sin(o.a)*rad;g.globalAlpha=Math.max(0,o.fade)*(.4+.12*o.life);g.strokeStyle=cols[o.r];g.lineWidth=2;
+  g.save();g.translate(x,y);g.rotate(o.ph);g.strokeRect(-6,-6,12,12);g.restore();g.globalAlpha=1}
+ const now=performance.now();pulses=pulses.filter(p=>now-p.t<700);let recent=0;
+ for(const p of pulses){const k=(now-p.t)/700,a=cellAng(p.s),rad=ringR(p.r);if(k<.3)recent=Math.max(recent,1-k/.3);
+  g.strokeStyle=cols[p.r];g.globalAlpha=(1-k)*(p.miss?.35:1);g.lineWidth=p.miss?1.5:3;g.setLineDash(p.miss?[3,4]:[]);g.beginPath();g.arc(C+Math.cos(a)*rad,C+Math.sin(a)*rad,12+k*40,0,7);g.stroke();g.setLineDash([]);g.globalAlpha=1}
  g.beginPath();g.arc(C,C,r0-14,0,7);g.fillStyle='#0d1829';g.fill();g.strokeStyle='#ffe9a8';g.lineWidth=2;g.stroke();
- g.beginPath();g.arc(C,C,10+(pulses.length?4:0),0,7);g.fillStyle='#ffe9a8';g.fill();
- g.fillStyle='#678';g.font='11px system-ui';g.textAlign='center';
- for(let r=0;r<R;r++){g.fillStyle=cols[r];g.fillText(names[r],C,C-ringR(r)+3-0)}
-}
+ if(recent){const gr=g.createRadialGradient(C,C,4,C,C,r0-14);gr.addColorStop(0,'rgba(255,233,168,'+.5*recent+')');gr.addColorStop(1,'rgba(255,233,168,0)');g.fillStyle=gr;g.beginPath();g.arc(C,C,r0-14,0,7);g.fill()}
+ g.beginPath();g.arc(C,C,10+4*recent,0,7);g.fillStyle='#ffe9a8';g.fill();
+ g.font='11px system-ui';g.textAlign='center';for(let r=0;r<R;r++){g.fillStyle=cols[r];g.fillText(names[r],C,C-ringR(r)+3)}}
+// ---- editing
+function desc(r,s){const v=grid[r][s];return names[r]+' step '+(s+1)+': '+(v?'on, probability '+PROB[pi_(v)]*100+'%, ratchet x'+RAT[ri_(v)]:'off')}
+function say(r,s){msg.textContent=desc(r,s)}
+function preview(r,s){if(ac&&grid[r][s]){voice(r,s,ac.currentTime+.01)}}
+function toggle(r,s){grid[r][s]=grid[r][s]?0:1;preview(r,s);save();say(r,s)}
+function cycP(r,s){const v=grid[r][s]||1;grid[r][s]=mk((pi_(v)+1)%4,ri_(v));save();say(r,s)}
+function cycR(r,s){const v=grid[r][s]||1;grid[r][s]=mk(pi_(v),(ri_(v)+1)%3);preview(r,s);save();say(r,s)}
 function cell(e){const b=cv.getBoundingClientRect(),x=(e.clientX-b.left)*W/b.width-C,y=(e.clientY-b.top)*W/b.height-C;
  const d=Math.hypot(x,y);let r=-1;for(let i=0;i<R;i++)if(Math.abs(d-ringR(i))<rw/2)r=i;if(r<0)return null;
- let a=Math.atan2(y,x)+Math.PI/2;a=(a%(2*Math.PI)+2*Math.PI)%(2*Math.PI);return{r,s:Math.floor(a/(2*Math.PI)*N)%N}}
-cv.addEventListener('mousemove',e=>hover=cell(e));cv.addEventListener('mouseleave',()=>hover=null);
-cv.addEventListener('click',e=>{const c=cell(e);if(!c)return;grid[c.r][c.s]^=1;
- if(ac&&grid[c.r][c.s])voice(c.r,c.s,ac.currentTime+0.01);save()});
-document.getElementById('go').onclick=function(){
- if(!ac)ac=new (window.AudioContext||window.webkitAudioContext)();
- if(!playing){ac.resume();playing=true;step=-1;nextT=ac.currentTime+0.05;stepT=nextT;this.textContent='Stop'}
- else{playing=false;this.textContent='Start'}};
-bpm.oninput=save;sc.onchange=save;
-document.getElementById('rnd').onclick=()=>{grid=grid.map((r,i)=>r.map(()=>Math.random()<[.15,.2,.25,.12][i]?1:0));save()};
-document.getElementById('clr').onclick=()=>{grid=grid.map(r=>r.map(()=>0));save()};
-document.getElementById('share').onclick=()=>{save();(navigator.clipboard?navigator.clipboard.writeText(location.href):Promise.reject()).then(()=>msg.textContent='Link copied.',()=>msg.textContent='Copy the address bar to share.')};
-load();if(!location.hash){grid[0][0]=grid[0][8]=1;grid[1][4]=grid[1][12]=1;grid[2][2]=grid[2][6]=grid[2][10]=1;grid[3][15]=1}
-draw();
+ let a=Math.atan2(y,x)+Math.PI/2;a=(a%TAU+TAU)%TAU;return{r,s:Math.floor(a/TAU*N)%N}}
+let press=null;
+cv.addEventListener('pointermove',e=>{hover=cell(e);if(press&&Math.hypot(e.clientX-press.x,e.clientY-press.y)>10){clearTimeout(press.tm);press=null}});
+cv.addEventListener('pointerleave',()=>hover=null);
+cv.addEventListener('pointerdown',e=>{lastType=e.pointerType;const c=cell(e);if(!c||e.button!==0)return;init();
+ press={c,x:e.clientX,y:e.clientY,long:false,shift:e.shiftKey};press.tm=setTimeout(()=>{if(press){press.long=true;cycR(c.r,c.s);if(navigator.vibrate)navigator.vibrate(15)}},500);kb=c});
+cv.addEventListener('pointerup',e=>{if(!press)return;clearTimeout(press.tm);const p=press;press=null;if(p.long)return;if(p.shift)cycR(p.c.r,p.c.s);else toggle(p.c.r,p.c.s)});
+cv.addEventListener('pointercancel',()=>{if(press)clearTimeout(press.tm);press=null});
+cv.addEventListener('contextmenu',e=>{e.preventDefault();if(lastType==='touch')return;const c=cell(e);if(c){init();cycP(c.r,c.s)}});
+cv.addEventListener('keydown',e=>{const k=e.key;let h=true;
+ if(k==='ArrowRight')kb.s=(kb.s+1)%N;else if(k==='ArrowLeft')kb.s=(kb.s+N-1)%N;else if(k==='ArrowUp')kb.r=Math.max(0,kb.r-1);else if(k==='ArrowDown')kb.r=Math.min(R-1,kb.r+1);
+ else if(k===' '||k==='Enter'){init();toggle(kb.r,kb.s);e.preventDefault();return}
+ else if(k==='p'||k==='P'){init();cycP(kb.r,kb.s);return}else if(k==='r'||k==='R'){init();cycR(kb.r,kb.s);return}
+ else h=false;if(h){e.preventDefault();say(kb.r,kb.s)}});
+addEventListener('keydown',e=>{if((e.key==='s'||e.key==='S')&&!/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)&&!e.ctrlKey&&!e.metaKey){$('go').click()}});
+$('go').onclick=function(){init();
+ if(!playing){ac.resume();playing=true;step=-1;sched=[];prevAng=null;nextT=ac.currentTime+.05;this.textContent='Stop'}
+ else{playing=false;this.textContent='Start'}this.setAttribute('aria-pressed',playing)};
+bpm.oninput=save;swing.oninput=save;sc.onchange=save;
+$('lost').onclick=()=>{setLost(!lostOn);save()};
+$('rnd').onclick=()=>{grid=grid.map((r,i)=>r.map(()=>Math.random()<[.15,.2,.25,.12][i]?(Math.random()<.25?mk(Math.floor(Math.random()*4),Math.floor(Math.random()*3)):1):0));save();msg.textContent='Randomized.'};
+$('clr').onclick=()=>{grid=grid.map(r=>r.map(()=>0));save();msg.textContent='Cleared.'};
+$('share').onclick=()=>{save();(navigator.clipboard?navigator.clipboard.writeText(location.href):Promise.reject()).then(()=>msg.textContent='Link copied.',()=>msg.textContent='Copy the address bar to share.')};
+// ---- WAV recording (all in-browser)
+$('rec').onclick=function(){init();ac.resume();
+ if(!recNode){recBufs=[];recLen=0;recNode=ac.createScriptProcessor(4096,2,2);const z=ac.createGain();z.gain.value=0;out.connect(recNode);recNode.connect(z);z.connect(ac.destination);
+  recNode.onaudioprocess=ev=>{if(recLen>ac.sampleRate*300)return;recBufs.push([ev.inputBuffer.getChannelData(0).slice(),ev.inputBuffer.getChannelData(1).slice()]);recLen+=4096};
+  this.setAttribute('aria-pressed',true);this.textContent='Stop recording';msg.textContent='Recording... start the beam and play.'}
+ else{out.disconnect(recNode);recNode.disconnect();recNode.onaudioprocess=null;recNode=null;this.setAttribute('aria-pressed',false);this.textContent='Record WAV';
+  const bl=wav(recBufs,recLen,ac.sampleRate);const a=document.createElement('a');a.href=URL.createObjectURL(bl);a.download='foghorn-sequencer.wav';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+  msg.textContent='Saved '+(recLen/ac.sampleRate).toFixed(1)+'s WAV.';window.__lastWav=bl.size}};
+function wav(bufs,len,sr){const dv=new DataView(new ArrayBuffer(44+len*4));const ws=(o,s)=>[...s].forEach((c,i)=>dv.setUint8(o+i,c.charCodeAt(0)));
+ ws(0,'RIFF');dv.setUint32(4,36+len*4,true);ws(8,'WAVEfmt ');dv.setUint32(16,16,true);dv.setUint16(20,1,true);dv.setUint16(22,2,true);dv.setUint32(24,sr,true);dv.setUint32(28,sr*4,true);dv.setUint16(32,4,true);dv.setUint16(34,16,true);ws(36,'data');dv.setUint32(40,len*4,true);
+ let o=44;for(const b of bufs)for(let i=0;i<b[0].length;i++)for(let c=0;c<2;c++){const x=Math.max(-1,Math.min(1,b[c][i]));dv.setInt16(o,x<0?x*32768:x*32767,true);o+=2}
+ return new Blob([dv],{type:'audio/wav'})}
+window.__fs={state:()=>ac&&ac.state,grid:()=>grid,objs:()=>objs.length};
+if(!load()){grid[0][0]=grid[0][8]=1;grid[1][4]=grid[1][12]=1;grid[2][2]=grid[2][6]=grid[2][10]=1;grid[3][15]=1;grid[1][12]=mk(1,0);grid[2][10]=mk(0,1);bpmo.textContent=bpm.value}
+frame();
 </script></body></html>
